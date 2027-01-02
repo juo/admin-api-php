@@ -15,9 +15,21 @@ use Juo\AdminAPI\Utils\Retry;
  */
 class JuoBuilder
 {
+    /** @var ?\WeakMap<self, true> */
+    private static ?\WeakMap $unbuiltDefaultBuilders = null;
+
+    private bool $configurationPassed = false;
+
     public function __construct(
         private SDKConfiguration $sdkConfig = new SDKConfiguration(),
     ) {
+        $this->configurationPassed = func_num_args() > 0;
+        if (func_num_args() === 0) {
+            self::$unbuiltDefaultBuilders ??= new \WeakMap();
+            self::$unbuiltDefaultBuilders[$this] = true;
+        } else {
+            unset(self::$unbuiltDefaultBuilders[$this]);
+        }
     }
 
     /**
@@ -36,14 +48,11 @@ class JuoBuilder
     /**
      * setSecurity is used to configure the security required for the SDK.
      *
-     * @param  string  $adminApiKey
+     * @param  Models\Components\Security  $security
      * @return JuoBuilder
      */
-    public function setSecurity(string $adminApiKey): JuoBuilder
+    public function setSecurity(Models\Components\Security $security): JuoBuilder
     {
-        $security = new Models\Components\Security(
-            adminApiKey: $adminApiKey
-        );
         $this->sdkConfig->securitySource = fn () => $security;
 
         return $this;
@@ -53,12 +62,12 @@ class JuoBuilder
      * setSecuritySource is usd to configure the security required for the SDK.
      * unlike setSecurity, setSecuritySource accepts a closure that will be called to retrieve the security information.
      *
-     * @param  pure-Closure(): string  $securitySource
+     * @param  pure-Closure(): Models\Components\Security  $securitySource
      * @return JuoBuilder
      */
     public function setSecuritySource(\Closure $securitySource): JuoBuilder
     {
-        $this->sdkConfig->securitySource = fn () => new Models\Components\Security(adminApiKey: $securitySource());
+        $this->sdkConfig->securitySource = $securitySource;
 
         return $this;
     }
@@ -120,17 +129,28 @@ class JuoBuilder
      */
     public function build(): Juo
     {
-        if ($this->sdkConfig->client === null) {
-            $this->sdkConfig->client = new \GuzzleHttp\Client([
+        $sdkConfig = clone $this->sdkConfig;
+        if (! isset(self::$unbuiltDefaultBuilders[$this])) {
+            $hooks = new Hooks\SDKHooks();
+            // bound by reference: a plain assignment writes through a reference the caller holds on the source property
+            $sdkConfig->hooks = &$hooks;
+            if ($this->configurationPassed) {
+                $hooks->registerHooksAddedAfterConstruction($this->sdkConfig->hooks);
+            }
+        }
+        unset(self::$unbuiltDefaultBuilders[$this]);
+
+        if ($sdkConfig->client === null) {
+            $sdkConfig->client = new \GuzzleHttp\Client([
                 'timeout' => 60,
             ]);
         }
 
-        $this->sdkConfig->defaultClient = $this->sdkConfig->client;
-        if ($this->sdkConfig->hasSecurity()) {
-            $this->sdkConfig->client = Utils\Utils::configureSecurityClient($this->sdkConfig->client, $this->sdkConfig->getSecurity());
+        $sdkConfig->defaultClient = $sdkConfig->client;
+        if ($sdkConfig->hasSecurity()) {
+            $sdkConfig->client = Utils\Utils::configureSecurityClient($sdkConfig->client, $sdkConfig->getSecurity());
         }
 
-        return new Juo($this->sdkConfig);
+        return new Juo($sdkConfig);
     }
 }
